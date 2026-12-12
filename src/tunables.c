@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "adt.h"
+#include "soc.h"
 #include "tunables.h"
 #include "types.h"
 #include "utils.h"
@@ -22,7 +23,7 @@ static int tunables_adt_find(const char *path, const char *prop, struct tunable_
     }
 
     info->tunable_raw = adt_getprop(adt, info->node_offset, prop, &info->tunable_len);
-    if (info->tunable_raw == NULL) {
+    if (info->tunable_raw == NULL || (info->tunable_len == 0 && chip_id != T8027)) {
         printf("tunable: Error getting ADT node %s property %s .\n", path, prop);
         return -1;
     }

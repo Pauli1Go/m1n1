@@ -167,7 +167,7 @@ extern void get_device_info(void);
 void a12z_ms(int n)
 {
     if (n < 40)
-        return; /* RUN466: only the fine init_cpu points count */
+        return; /* only the fine init_cpu points count */
     /* CNTPCT at a fixed 24 MHz: CNTFRQ_EL0 may be 0 at handoff */
     u64 start = mrs(CNTPCT_EL0);
     while (mrs(CNTPCT_EL0) - start < (u64)A12Z_MILESTONE_S * 24000000ULL)

@@ -59,10 +59,13 @@ void wdt_reboot(void)
 }
 
 /*
- * A12Z bring-up: arm the primary watchdog as a self-recovery fallback. The
- * kernel DT has no watchdog node, so Linux never touches it and the SoC
- * resets <seconds> after this, unless /init fires it earlier on purpose.
- * 24 MHz, so at most ~178 s fit in the 32-bit alarm.
+ * A12Z bring-up (only built with A12Z_WDT_FALLBACK_S): arm the primary
+ * watchdog as a self-recovery fallback, so the SoC resets <seconds> after
+ * this unless something stops or pets it. Note that the J417 kernel DT does
+ * have a watchdog node: Linux's apple_wdt sees the running watchdog and
+ * keeps it alive, which defeats this fallback once the kernel is up.
+ * 24 MHz, so at most ~178 s fit in the 32-bit alarm. If the count is high,
+ * the alarm is clamped to 0xffffffff and fires earlier than requested.
  */
 void wdt_arm(u32 seconds)
 {
@@ -70,9 +73,11 @@ void wdt_arm(u32 seconds)
         return;
 
     /*
-     * On T8027 writing COUNT=0 does not stick (RUN457/458: an absolute alarm
-     * fired at once, the free-running count was already past it), so the
-     * alarm is set relative to the count as read back.
+     * To be verified on T8027: in early bring-up an absolute alarm fired at
+     * once, which was read as "writing COUNT=0 does not take effect" (the
+     * Linux apple_wdt driver assumes the opposite). Until that is settled
+     * the alarm is set relative to the count as read back, which is correct
+     * either way.
      */
     write32(wdt_base + WDT_CTL, 0);
     write32(wdt_base + WDT_COUNT, 0);

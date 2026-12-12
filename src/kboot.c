@@ -1023,6 +1023,8 @@ static int dt_set_wifi(void)
      */
     uint8_t info[16];
     if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0) {
+        if (chip_id != T8027)
+            bail("ADT: Failed to get wifi-antenna-sku-info\n");
         printf("ADT: no wifi-antenna-sku-info\n");
     } else {
         char antenna[8];

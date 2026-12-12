@@ -4,14 +4,16 @@
 #include "errno.h"
 #include "malloc.h"
 #include "sio.h"
+#include "soc.h"
 #include "types.h"
 #include "utils.h"
 
 // Reuse pages for different data sections, if space allows it
 #define MERGE_SIO_FWDATA
 
-// A12Z loads the SIO firmware of the installed iPadOS (27.x), see copy_rules
-#define SIO_DMASHIM_SQSP
+// T8027 (A12Z) loads the SIO firmware of the installed iPadOS (27.x), whose
+// parameter layout differs; see the *_t8027 fields in copy_rules. Every other
+// SoC keeps the upstream layout.
 
 #define SIO_KEY(s)  _SIO_KEY(#s)
 #define _SIO_KEY(s) (((s)[0] << 24) | ((s)[1] << 16) | ((s)[2] << 8) | (s)[3])
@@ -90,9 +92,13 @@ struct copy_rule {
     int blobsize;
     u32 nkeys;
     const char *keys[12];
-    bool optional;
-    // size of one entry as the firmware wants it, if larger than the ADT's; the rest is 0xff
-    int outsize;
+    // T8027 only: the property may be missing from the ADT
+    bool optional_t8027;
+    // T8027 only: key order, if it differs from keys
+    const char *keys_t8027[12];
+    // T8027 only: size of one entry as the firmware wants it, if larger than
+    // the ADT's; the rest is 0xff
+    int outsize_t8027;
 };
 
 #define SPACER "\xff\xff\xff\xff"
@@ -102,7 +108,7 @@ struct copy_rule copy_rules[] = {
         // not in the J417 (A12Z) ADT
         .prop = "asio-ascwrap-tunables",
         .fw_param = PARAM_TUNABLES,
-        .optional = true,
+        .optional_t8027 = true,
     },
     {
         .blobsize = 0x1b80,
@@ -122,28 +128,24 @@ struct copy_rule copy_rules[] = {
         .fw_param = PARAM_MAP_RANGE,
         .blobsize = 16,
         .keyed = true,
-        // order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
-        .keys = {"MINI", "AOPA", "AOPG", "MISC", NULL},
+        .keys = {SPACER, SPACER, SPACER, "MISC", NULL},
+        // T8027: order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
+        .keys_t8027 = {"MINI", "AOPA", "AOPG", "MISC", NULL},
     },
     {
         .prop = "dmashim",
         .fw_param = PARAM_DMASHIM_DATA,
         .blobsize = 32,
-#ifdef SIO_DMASHIM_SQSP
-        // this firmware's entries are 36 bytes: the ADT's 32 and a fourth,
-        // optional interrupt, 0xffffffff for none (SIO firmware 27.2.1,
-        // loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0 and the
-        // first stream dies with "Fifo allocation overflow 768:0")
-        .outsize = 36,
-#endif
+        // T8027: this firmware's entries are 36 bytes: the ADT's 32 and a
+        // fourth, optional interrupt, 0xffffffff for none (SIO firmware
+        // 27.2.1, loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0
+        // and the first stream dies with "Fifo allocation overflow 768:0")
+        .outsize_t8027 = 36,
         .keyed = true,
-        // AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the firmware
-        // loaded on A12Z is that version's
-#ifdef SIO_DMASHIM_SQSP
-        .keys = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
-#else
         .keys = {"SSPI", "SUAR", "SAUD", "ADMA", "AAUD", NULL},
-#endif
+        // T8027: AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the
+        // firmware loaded on A12Z is that version's
+        .keys_t8027 = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
     },
     {
         // it seems 'device_type' must go after 'dmashim'
@@ -151,7 +153,9 @@ struct copy_rule copy_rules[] = {
         .fw_param = PARAM_DEVICE_TYPE,
         .blobsize = 8,
         .keyed = true,
-        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP", NULL},
+        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", NULL},
+        .keys_t8027 = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP",
+                       NULL},
     },
 };
 
@@ -184,6 +188,8 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
 
     for (int i = 0; i < (int)ARRAY_SIZE(copy_rules); i++) {
         struct copy_rule *rule = &copy_rules[i];
+        bool t8027 = chip_id == T8027;
+        const char **keys = (t8027 && rule->keys_t8027[0]) ? rule->keys_t8027 : rule->keys;
         u32 len;
 
         if (!rule->prop) {
@@ -194,7 +200,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         }
 
         const u8 *adt_blob = adt_getprop(adt, node, rule->prop, &len);
-        if (!adt_blob && rule->optional) {
+        if (!adt_blob && t8027 && rule->optional_t8027) {
             printf("%s: no ADT property '%s', skipped\n", __func__, rule->prop);
             continue;
         }
@@ -211,8 +217,8 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
             continue;
         }
 
-        int nkeys = find_key_index(rule->keys, 0);
-        int outsize = rule->outsize ? rule->outsize : rule->blobsize;
+        int nkeys = find_key_index(keys, 0);
+        int outsize = (t8027 && rule->outsize_t8027) ? rule->outsize_t8027 : rule->blobsize;
         u8 *sio_blob = add_fwdata(siodata, nkeys * outsize, rule->fw_param);
         if (!sio_blob)
             goto err;
@@ -229,7 +235,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         for (u32 off = 0; off + rule->blobsize <= len; off += (rule->blobsize + 4)) {
             const u8 *p = &adt_blob[off];
             u32 key = *((u32 *)p);
-            int key_idx = find_key_index(rule->keys, key);
+            int key_idx = find_key_index(keys, key);
 
             if (key_idx >= nkeys) {
                 printf("%s: unknown key %x found in ADT property '%s'\n", __func__, key,
