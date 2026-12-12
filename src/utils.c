@@ -140,6 +140,14 @@ void flush_and_reboot(void)
     reboot();
 }
 
+void flush_and_halt(void)
+{
+    printf("\n*** Halted so this stays readable. Hold Side + Volume Down to reset. ***\n");
+    iodev_console_flush();
+    while (1)
+        sysop("wfe");
+}
+
 void spin_init(spinlock_t *lock)
 {
     lock->lock = -1;
