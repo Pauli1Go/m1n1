@@ -122,8 +122,17 @@ static int usb_drd_get_regs(u32 idx, struct usb_drd_regs *regs)
         return -1;
     }
     if (adt_get_reg(adt, adt_drd_path, "reg", 3, &regs->drd_regs_unk3, NULL) < 0) {
-        printf("usb: Error getting reg with index 3 for %s.\n", drd_path);
-        return -1;
+        /*
+         * T8027 (A12Z): usb-drd0 has three regs and no pipehandler; the
+         * USB2 PHY is the AUSB-style block in atc-phy0 that Linux's
+         * apple,ausb-phy driver programs itself.
+         */
+        if (chip_id == T8027) {
+            regs->drd_regs_unk3 = 0;
+        } else {
+            printf("usb: Error getting reg with index 3 for %s.\n", drd_path);
+            return -1;
+        }
     }
 
     return 0;
@@ -151,6 +160,22 @@ int usb_phy_bringup(u32 idx)
     snprintf(path, sizeof(path), FMT_DRD_PATH, idx);
     if (pmgr_adt_power_enable(path) < 0)
         return -1;
+
+    if (chip_id == T8027) {
+        /*
+         * Domains are on; the AUSB PHY is left to Linux (apple,ausb-phy).
+         * Also power the dwc2 device controller iBoot uses for DFU
+         * (pmgr USB 112, C0_USBCTL 113, C0_USB2DEV 115, C0-USB-DART 177);
+         * it has no ADT node, so it is not covered by the paths above.
+         */
+        static const u32 t8027_usb_ps[] = {112, 113, 115, 119, 177};
+        for (size_t i = 0; i < ARRAY_SIZE(t8027_usb_ps); i++) {
+            if (pmgr_power_enable(t8027_usb_ps[i]) < 0)
+                printf("usb: T8027 pmgr %u enable failed\n", t8027_usb_ps[i]);
+        }
+        printf("usb: T8027 drd%u + usb2dev powered\n", idx);
+        return 0;
+    }
 
     write32(usb_regs.atc + 0x08, 0x01c1000f);
     write32(usb_regs.atc + 0x04, 0x00000003);

@@ -22,9 +22,14 @@ static int tunables_adt_find(const char *path, const char *prop, struct tunable_
     }
 
     info->tunable_raw = adt_getprop(adt, info->node_offset, prop, &info->tunable_len);
-    if (info->tunable_raw == NULL || info->tunable_len == 0) {
+    if (info->tunable_raw == NULL) {
         printf("tunable: Error getting ADT node %s property %s .\n", path, prop);
         return -1;
+    }
+    /* T8027 (A12Z) live ADTs carry some tunable sets empty: nothing to do. */
+    if (info->tunable_len == 0) {
+        printf("tunable: %s %s is empty, skipped\n", path, prop);
+        return 0;
     }
 
     if (info->tunable_len % item_size) {

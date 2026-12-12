@@ -170,6 +170,8 @@ const struct midr_part_info midr_parts[] = {
      */
     {MIDR_PART_T8020_VORTEX, "A12 Vortex", init_t8020_vortex, &features_a12},
     {MIDR_PART_T8020_TEMPSET, "A12 Tempest", init_t8020_tempest, &features_a12},
+    {MIDR_PART_T8027_VORTEX, "A12X/Z Vortex", init_t8020_vortex, &features_a12},
+    {MIDR_PART_T8027_TEMPSET, "A12X/Z Tempest", init_t8020_tempest, &features_a12},
     {MIDR_PART_T8103_FIRESTORM, "M1 Firestorm", init_t8103_firestorm, &features_m1},
     {MIDR_PART_T6000_FIRESTORM, "M1 Pro Firestorm", init_t6000_firestorm, &features_m1},
     {MIDR_PART_T6001_FIRESTORM, "M1 Max Firestorm", init_t6001_firestorm, &features_m1},
@@ -215,16 +217,27 @@ const struct midr_part_info midr_part_info_unknown = {
 
 const struct midr_part_features *cpu_features = &features_unknown;
 
+#ifdef A12Z_MILESTONE_S
+void a12z_ms(int n);
+#define MS(n) a12z_ms(n)
+#else
+#define MS(n) do { } while (0)
+#endif
+
 void init_cpu(void)
 {
     const struct midr_part_info *midr_part_info = NULL;
+    MS(31);
     msr(OSLAR_EL1, 0);
+    MS(32);
+    MS(41);
 
     uint64_t midr = mrs(MIDR_EL1);
     int part = FIELD_GET(MIDR_PART, midr);
     int rev = (FIELD_GET(MIDR_REV_HIGH, midr) << 4) | FIELD_GET(MIDR_REV_LOW, midr);
 
     printf("  CPU part: 0x%x rev: 0x%x\n", part, rev);
+    MS(42);
 
     for (size_t i = 0; i < sizeof(midr_parts) / sizeof(midr_parts[0]); i++) {
         if (midr_parts[i].part == part) {
@@ -237,6 +250,7 @@ void init_cpu(void)
         midr_part_info = &midr_part_info_unknown;
 
     printf("  CPU: %s\n", midr_part_info->name);
+    MS(43);
 
     cpu_features = midr_part_info->features;
 
@@ -248,17 +262,24 @@ void init_cpu(void)
             reg_set(SYS_IMP_APL_HID4, HID4_DISABLE_DC_MVA | HID4_DISABLE_DC_SW_L2_OPS);
     }
 
+    MS(33);
+    MS(44);
     if (cpu_features->nex_powergating) {
         /* Enable NEX powergating, the reset cycles might be overridden by chickens */
         if (!is_ecore()) {
             reg_mask(SYS_IMP_APL_HID13, HID13_RESET_CYCLES_MASK, HID13_RESET_CYCLES(12));
+            MS(45);
             reg_set(SYS_IMP_APL_HID14, HID14_ENABLE_NEX_POWER_GATING);
+            MS(46);
         }
     }
 
     /* Apply chicken bits if neccessary */
+    MS(34);
     if (midr_part_info->init)
         midr_part_info->init(rev);
+    MS(35);
+    MS(47);
 
     if (cpu_features->siq_cfg) {
         // Enable IRQs (at least necessary on t600x)
@@ -279,6 +300,7 @@ void init_cpu(void)
         reg_clr(SYS_IMP_APL_ACC_CFG, ACC_CFG_DEEP_SLEEP);
     }
 
+    MS(36);
     if (cpu_features->apple_sysregs_unlocked) {
         /* Unmask external IRQs, set WFI mode to up (2), enable WFI retention */
         reg_mask(SYS_IMP_APL_CYC_OVRD,
@@ -287,6 +309,7 @@ void init_cpu(void)
                  CYC_OVRD_FIQ_MODE(0) | CYC_OVRD_IRQ_MODE(0) | CYC_OVRD_WFI_MODE(2));
     }
 
+    MS(37);
     // Enable branch prediction state retention across ACC sleep
     if (cpu_features->acc_cfg) {
         reg_mask(SYS_IMP_APL_ACC_CFG, ACC_CFG_BP_SLEEP_MASK, ACC_CFG_BP_SLEEP(3));

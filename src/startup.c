@@ -159,11 +159,42 @@ void dump_boot_args(struct boot_args *ba)
 }
 
 extern void get_device_info(void);
+#ifdef A12Z_MILESTONE_S
+/*
+ * Stage probe without any console: each milestone waits A12Z_MILESTONE_S on
+ * the CPU timer, so the time from bootx to the reset says how far m1n1 got.
+ */
+void a12z_ms(int n)
+{
+    if (n < 40)
+        return; /* RUN466: only the fine init_cpu points count */
+    /* CNTPCT at a fixed 24 MHz: CNTFRQ_EL0 may be 0 at handoff */
+    u64 start = mrs(CNTPCT_EL0);
+    while (mrs(CNTPCT_EL0) - start < (u64)A12Z_MILESTONE_S * 24000000ULL)
+        ;
+}
+
+void a12z_hard_reset(void)
+{
+    volatile u32 *wdt = (volatile u32 *)0x23d2b0000ULL;
+    wdt[0x1c / 4] = 0;
+    wdt[0x14 / 4] = 0x100000;
+    wdt[0x10 / 4] = 0;
+    wdt[0x1c / 4] = 4;
+    while (1)
+        ;
+}
+#define MS(n) a12z_ms(n)
+#else
+#define MS(n) do { } while (0)
+#endif
+
 void _start_c(void *boot_args, void *base)
 {
     UNUSED(base);
     u32 cpu_id = 0;
 
+    MS(1);
     memset64(_bss_start, 0, _bss_end - _bss_start);
     boot_args_addr = (u64)boot_args;
     memcpy(&cur_boot_args, boot_args, sizeof(cur_boot_args));
@@ -191,6 +222,7 @@ void _start_c(void *boot_args, void *base)
     else
         msr(TPIDR_EL1, cpu_id);
 
+    MS(2);
     int ret = uart_init();
     if (ret < 0) {
         debug_putc('!');
@@ -202,6 +234,7 @@ void _start_c(void *boot_args, void *base)
     uart_puts("Initializing");
     get_device_info();
 
+    MS(3);
     printf("CPU init (MIDR: 0x%lx smp_id:0x%x)...\n", mrs(MIDR_EL1), smp_id());
     init_cpu();
     printf("\n");
@@ -211,7 +244,9 @@ void _start_c(void *boot_args, void *base)
     dump_boot_args(&cur_boot_args);
     printf("\n");
 
+    MS(4);
     exception_initialize();
+    MS(5);
     m1n1_main();
 }
 

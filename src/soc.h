@@ -16,6 +16,7 @@
 #define T8012    0x8012
 #define T8015    0x8015
 #define T8020    0x8020
+#define T8027    0x8027
 
 #define T8103 0x8103
 #define T8112 0x8112

@@ -642,6 +642,13 @@ int cpufreq_init(void)
 
     if (chip_id == T8020)
         return cpufreq_init_t8020();
+    /*
+     * T8027 (A12X/Z): same cluster DVFS and PMGR voltage block as T8020
+     * (RUN478: rail control 0x023fff00, rails 0xa0020 P / 0xa0024 E at the
+     * pstate 2 codes), so hand the rails to software the same way.
+     */
+    if (chip_id == T8027)
+        return cpufreq_init_t8020();
 
     const struct cluster_t *cluster = cpufreq_get_clusters();
     const struct feat_t *features = cpufreq_get_features();

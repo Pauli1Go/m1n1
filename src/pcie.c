@@ -276,7 +276,8 @@ static int pcie_init_controller(int controller, const char *path)
         return -1;
     }
 
-    if (adt_is_compatible(adt, adt_offset, "apcie,t8020")) {
+    if (adt_is_compatible(adt, adt_offset, "apcie,t8020") ||
+        adt_is_compatible(adt, adt_offset, "apcie,t8027")) {
         /*
          * Same register layout as T8103. The fuse bits are not known, so
          * the PHY runs on its tunables alone.

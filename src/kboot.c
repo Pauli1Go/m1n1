@@ -1009,10 +1009,6 @@ static int dt_set_wifi(void)
         return 0;
     }
 
-    uint8_t info[16];
-    if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0)
-        bail("ADT: Failed to get wifi-antenna-sku-info\n");
-
     const char *path = fdt_get_alias(dt, "wifi0");
     if (path == NULL)
         return 0;
@@ -1021,9 +1017,18 @@ static int dt_set_wifi(void)
     if (node < 0)
         return 0;
 
-    char antenna[8];
-    memcpy(antenna, &info[8], sizeof(antenna));
-    fdt_setprop_string(dt, node, "apple,antenna-sku", antenna);
+    /*
+     * The A12Z iPad's live ADT has no antenna SKU; the calibration is still
+     * there and the firmware needs it, so only the SKU is optional.
+     */
+    uint8_t info[16];
+    if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0) {
+        printf("ADT: no wifi-antenna-sku-info\n");
+    } else {
+        char antenna[8];
+        memcpy(antenna, &info[8], sizeof(antenna));
+        fdt_setprop_string(dt, node, "apple,antenna-sku", antenna);
+    }
 
     u32 len;
     const u8 *cal_blob = adt_getprop(adt, anode, "wifi-calibration-msf", &len);
@@ -1034,6 +1039,7 @@ static int dt_set_wifi(void)
     }
 
     fdt_setprop(dt, node, "brcm,cal-blob", cal_blob, len);
+    printf("FDT: wifi cal-blob %u bytes\n", len);
 
     return 0;
 }
@@ -1858,6 +1864,11 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
     u32 segments_len;
 
     seg = adt_getprop(adt, node, "segment-ranges", &segments_len);
+    if (!seg) {
+        /* iBoot only adds segment-ranges when it loaded the firmware (A12Z: siof needs a ticket) */
+        printf("ADT: '%s' has no segment-ranges, firmware not loaded\n", adt_path);
+        return -1;
+    }
     unsigned int num_maps = segments_len / sizeof(*seg);
 
     for (unsigned i = 0; i < num_maps; i++) {
@@ -2941,6 +2952,53 @@ static int dt_setup_mtd_phram(void)
     return 0;
 }
 
+/*
+ * T8027 bring-up: the IPSW ADT has the CPU frequency tables zeroed, iBoot
+ * fills them at boot. Copy the live pmgr voltage/frequency properties into
+ * /chosen/a12z-adt-pmgr so Linux userspace can read them.
+ */
+static int dt_export_adt_pmgr_t8027(void)
+{
+    if (chip_id != T8027)
+        return 0;
+
+    int anode = adt_path_offset(adt, "/arm-io/pmgr");
+    if (anode < 0)
+        bail("ADT: /arm-io/pmgr not found\n");
+    int chosen = fdt_path_offset(dt, "/chosen");
+    if (chosen < 0)
+        bail("FDT: /chosen not found\n");
+    int node = fdt_add_subnode(dt, chosen, "a12z-adt-pmgr");
+    if (node < 0)
+        bail("FDT: couldn't add /chosen/a12z-adt-pmgr\n");
+
+    int n = 0;
+    ADT_FOREACH_PROPERTY(adt, anode, prop)
+    {
+        if (strncmp(prop->name, "voltage-states", 14) && !strstr(prop->name, "freq") &&
+            !strstr(prop->name, "perf") && strcmp(prop->name, "clusters"))
+            continue;
+        if (prop->size > 4096)
+            continue;
+        if (fdt_setprop(dt, node, prop->name, prop->value, prop->size) < 0)
+            bail("FDT: couldn't copy pmgr.%s\n", prop->name);
+        n++;
+    }
+    printf("FDT: exported %d live pmgr properties to /chosen/a12z-adt-pmgr\n", n);
+    return 0;
+}
+
+/* T8027 (A12X/Z): ADT differs from supported A12 boards; optional DT steps
+ * must not abort the whole boot. Log and continue instead. */
+#define DT_STEP(x)                                                            \
+    do {                                                                       \
+        if (x) {                                                               \
+            if (chip_id != T8027)                                              \
+                return -1;                                                     \
+            printf("FDT: %s failed, continuing on T8027\n", #x);              \
+        }                                                                      \
+    } while (0)
+
 int kboot_prepare_dt(void *fdt)
 {
     if (dt) {
@@ -2992,56 +3050,32 @@ int kboot_prepare_dt(void *fdt)
         return -1;
     if (dt_set_cpus())
         return -1;
-    if (dt_set_mac_addresses())
-        return -1;
-    if (dt_set_wifi())
-        return -1;
-    if (dt_set_bluetooth())
-        return -1;
-    if (dt_set_uboot())
-        return -1;
-    if (kboot_setup_atc(dt))
-        return -1;
-    if (dt_set_ausb_tunables())
-        return -1;
-    if (dt_set_acio_tunables())
-        return -1;
-    if (dt_set_pcie_tunables())
-        return -1;
-    if (dt_set_display())
-        return -1;
-    if (dt_set_gpu(dt))
-        return -1;
-    if (dt_set_multitouch())
-        return -1;
-    if (dt_set_sep())
-        return -1;
-    if (dt_set_pmp())
-        return -1;
-    if (dt_set_smc())
-        return -1;
-    if (dt_set_nvram())
-        return -1;
-    if (dt_set_ipd())
-        return -1;
-    if (dt_disable_missing_devs("usb-drd", "usb@", 8, 0))
-        return -1;
-    if (dt_disable_missing_devs("acio", "cio@", 8, 2))
-        return -1;
-    if (dt_disable_missing_devs("i2c", "i2c@", 8, 0))
-        return -1;
-    if (dt_setup_sio())
-        return -1;
-    if (dt_setup_asc_rtk())
-        return -1;
-    if (dt_reserve_asc_firmware("/arm-io/isp", "/arm-io/isp0", "isp", false, isp_iova_base()))
-        return -1;
-    if (dt_set_isp_fwdata())
-        return -1;
-    if (dt_set_asp_fwdata())
-        return -1;
-    if (dt_set_pmgr())
-        return -1;
+    DT_STEP(dt_set_mac_addresses());
+    DT_STEP(dt_set_wifi());
+    DT_STEP(dt_set_bluetooth());
+    DT_STEP(dt_set_uboot());
+    DT_STEP(kboot_setup_atc(dt));
+    DT_STEP(dt_set_ausb_tunables());
+    DT_STEP(dt_set_acio_tunables());
+    DT_STEP(dt_set_pcie_tunables());
+    DT_STEP(dt_set_display());
+    DT_STEP(dt_set_gpu(dt));
+    DT_STEP(dt_set_multitouch());
+    DT_STEP(dt_set_sep());
+    DT_STEP(dt_set_pmp());
+    DT_STEP(dt_set_smc());
+    DT_STEP(dt_set_nvram());
+    DT_STEP(dt_set_ipd());
+    DT_STEP(dt_disable_missing_devs("usb-drd", "usb@", 8, 0));
+    DT_STEP(dt_disable_missing_devs("acio", "cio@", 8, 2));
+    DT_STEP(dt_disable_missing_devs("i2c", "i2c@", 8, 0));
+    DT_STEP(dt_setup_sio());
+    DT_STEP(dt_setup_asc_rtk());
+    DT_STEP(dt_reserve_asc_firmware("/arm-io/isp", "/arm-io/isp0", "isp", false, isp_iova_base()));
+    DT_STEP(dt_set_isp_fwdata());
+    DT_STEP(dt_set_asp_fwdata());
+    DT_STEP(dt_set_pmgr());
+    DT_STEP(dt_export_adt_pmgr_t8027());
 #ifndef RELEASE
     if (dt_transfer_virtios())
         return 1;

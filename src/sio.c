@@ -10,6 +10,9 @@
 // Reuse pages for different data sections, if space allows it
 #define MERGE_SIO_FWDATA
 
+// A12Z loads the SIO firmware of the installed iPadOS (27.x), see copy_rules
+#define SIO_DMASHIM_SQSP
+
 #define SIO_KEY(s)  _SIO_KEY(#s)
 #define _SIO_KEY(s) (((s)[0] << 24) | ((s)[1] << 16) | ((s)[2] << 8) | (s)[3])
 
@@ -86,15 +89,20 @@ struct copy_rule {
     bool keyed;
     int blobsize;
     u32 nkeys;
-    const char *keys[9];
+    const char *keys[12];
+    bool optional;
+    // size of one entry as the firmware wants it, if larger than the ADT's; the rest is 0xff
+    int outsize;
 };
 
 #define SPACER "\xff\xff\xff\xff"
 
 struct copy_rule copy_rules[] = {
     {
+        // not in the J417 (A12Z) ADT
         .prop = "asio-ascwrap-tunables",
         .fw_param = PARAM_TUNABLES,
+        .optional = true,
     },
     {
         .blobsize = 0x1b80,
@@ -114,14 +122,28 @@ struct copy_rule copy_rules[] = {
         .fw_param = PARAM_MAP_RANGE,
         .blobsize = 16,
         .keyed = true,
-        .keys = {SPACER, SPACER, SPACER, "MISC", NULL},
+        // order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
+        .keys = {"MINI", "AOPA", "AOPG", "MISC", NULL},
     },
     {
         .prop = "dmashim",
         .fw_param = PARAM_DMASHIM_DATA,
         .blobsize = 32,
+#ifdef SIO_DMASHIM_SQSP
+        // this firmware's entries are 36 bytes: the ADT's 32 and a fourth,
+        // optional interrupt, 0xffffffff for none (SIO firmware 27.2.1,
+        // loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0 and the
+        // first stream dies with "Fifo allocation overflow 768:0")
+        .outsize = 36,
+#endif
         .keyed = true,
+        // AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the firmware
+        // loaded on A12Z is that version's
+#ifdef SIO_DMASHIM_SQSP
+        .keys = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
+#else
         .keys = {"SSPI", "SUAR", "SAUD", "ADMA", "AAUD", NULL},
+#endif
     },
     {
         // it seems 'device_type' must go after 'dmashim'
@@ -129,7 +151,7 @@ struct copy_rule copy_rules[] = {
         .fw_param = PARAM_DEVICE_TYPE,
         .blobsize = 8,
         .keyed = true,
-        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", NULL},
+        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP", NULL},
     },
 };
 
@@ -172,6 +194,10 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         }
 
         const u8 *adt_blob = adt_getprop(adt, node, rule->prop, &len);
+        if (!adt_blob && rule->optional) {
+            printf("%s: no ADT property '%s', skipped\n", __func__, rule->prop);
+            continue;
+        }
         if (!adt_blob) {
             printf("%s: missing ADT property '%s'\n", __func__, rule->prop);
             goto err;
@@ -186,9 +212,13 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         }
 
         int nkeys = find_key_index(rule->keys, 0);
-        u8 *sio_blob = add_fwdata(siodata, nkeys * rule->blobsize, rule->fw_param);
+        int outsize = rule->outsize ? rule->outsize : rule->blobsize;
+        u8 *sio_blob = add_fwdata(siodata, nkeys * outsize, rule->fw_param);
         if (!sio_blob)
             goto err;
+        for (int k = 0; k < nkeys; k++)
+            for (int b = rule->blobsize; b < outsize; b++)
+                sio_blob[k * outsize + b] = 0xff;
 
         if (len % (rule->blobsize + 4) != 0) {
             printf("%s: bad length %d of ADT property '%s', expected multiple of %d + 4\n",
@@ -207,7 +237,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
                 goto err;
             }
 
-            memcpy8(sio_blob + (key_idx * rule->blobsize), (void *)(p + 4), rule->blobsize);
+            memcpy8(sio_blob + (key_idx * outsize), (void *)(p + 4), rule->blobsize);
         }
     }
 

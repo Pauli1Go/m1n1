@@ -296,6 +296,7 @@ void smp_start_secondaries(void)
          * implemented here at all.
          */
         case T8020:
+        case T8027:
             cpu_start_off = CPU_START_OFF_S8000;
             break;
         case T8103:

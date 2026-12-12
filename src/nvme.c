@@ -419,7 +419,7 @@ bool nvme_init(void)
     if (adt_is_compatible(adt, node, "iop-ans2,t8015"))
         // A11 has NVMe with normal submission queues and 16 tags.
         nvme_type = NVME_T8015;
-    else if (chip_id == T8020)
+    else if (chip_id == T8020 || chip_id == T8027)
         // A12 adds the NVMMU, still with normal submission queues.
         nvme_type = NVME_T8020;
     else if (adt_get_property(adt, node, "nvme-secure-bar"))

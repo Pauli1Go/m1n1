@@ -6,6 +6,7 @@
 #include "../config.h"
 
 #include "adt.h"
+#include "soc.h"
 #include "aic.h"
 #include "cpufreq.h"
 #include "display.h"
@@ -139,6 +140,14 @@ void run_actions(void)
     uartproxy_run(NULL);
 }
 
+#ifdef A12Z_MILESTONE_S
+void a12z_ms(int n);
+void a12z_hard_reset(void);
+#define MS(n) a12z_ms(n)
+#else
+#define MS(n) do { } while (0)
+#endif
+
 void m1n1_main(void)
 {
     printf("\n\nm1n1 %s\n", m1n1_version);
@@ -148,17 +157,42 @@ void m1n1_main(void)
     printf("Running in EL%lu\n\n", mrs(CurrentEL) >> 2);
 
     firmware_init();
+    MS(6);
 
     heapblock_init();
+    MS(7);
 
 #ifndef BRINGUP
     if (supports_gxf())
         gxf_init();
     mcc_init();
+    MS(8);
     mmu_init();
+    MS(9);
     aic_init();
 #endif
     wdt_disable();
+    MS(10);
+#ifdef A12Z_MILESTONE_S
+    a12z_hard_reset();
+#endif
+#ifdef A12Z_WDT_FALLBACK_S
+    if (chip_id == T8027)
+        wdt_arm(A12Z_WDT_FALLBACK_S);
+#endif
+#ifdef A12Z_PROBE_DELAY_S
+    /*
+     * Stage probe: wait on the CPU timer, then reset at once. The time from
+     * bootx to the Apple logo tells whether m1n1 got this far.
+     */
+    if (chip_id == T8027) {
+        for (int i = 0; i < A12Z_PROBE_DELAY_S; i++)
+            udelay(1000000);
+        wdt_reboot();
+        while (1)
+            ;
+    }
+#endif
 #ifndef BRINGUP
     pmgr_init();
 #ifdef USE_DEBUG_USB
