@@ -172,11 +172,17 @@ void m1n1_main(void)
     // On idevice we need to always clear, because otherwise it looks scuffed on white devices
     fb_init(!is_mac);
     fb_display_logo();
-#ifdef FB_SILENT_MODE
-    fb_set_active(!cur_boot_args.video.display);
-#else
+    /*
+     * Always on, even though a RELEASE build defines FB_SILENT_MODE and would
+     * otherwise pass !cur_boot_args.video.display, which is false whenever the
+     * display is up. The framebuffer is the only console on a phone without a
+     * serial cable on the Lightning pins, so an inactive console means a fault
+     * inside run_actions, payload_run or kboot prints its message and register
+     * dump into nothing. Combined with panic halting rather than rebooting,
+     * that presents as a frozen logo with no text and no reset, which is
+     * exactly what it did.
+     */
     fb_set_active(true);
-#endif
 #endif
 
     cpufreq_fixup();

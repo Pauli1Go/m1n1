@@ -503,7 +503,13 @@ void fb_shutdown(bool restore_logo)
         return;
 
     console.active = false;
-    fb_clear_console();
+    /*
+     * Deliberately not clearing the console. On a phone the framebuffer is the
+     * only console without a serial cable on the Lightning pins, and Linux
+     * prints nothing visible until simpledrm and fbcon are up. Leaving the
+     * text in place means a kernel that dies before that still leaves m1n1's
+     * log readable, instead of handing back a screen with just the logo.
+     */
     if (restore_logo) {
         fb_restore_logo();
         free(orig_logo.ptr);
