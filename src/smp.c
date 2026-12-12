@@ -290,6 +290,12 @@ void smp_start_secondaries(void)
         case T8011:
         case T8012:
         case T8015:
+        /*
+         * A12 keeps A11's PMGR layout: the CPU and CPM power states sit at
+         * 0x80000 on both, and 0x28000, the T6020 start block, is not
+         * implemented here at all.
+         */
+        case T8020:
             cpu_start_off = CPU_START_OFF_S8000;
             break;
         case T8103:
