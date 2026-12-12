@@ -230,6 +230,12 @@ sart_dev_t *sart_init(const char *adt_path)
             sart->set_entry = sart0_set_entry;
             sart->flags_allow = APPLE_SART0_FLAGS_ALLOW;
             break;
+        case 1:
+            // T8020: v2's layout, but iBoot allows data regions with 0x6f
+            sart->get_entry = sart2_get_entry;
+            sart->set_entry = sart2_set_entry;
+            sart->flags_allow = 0x6f;
+            break;
         case 2:
             sart->get_entry = sart2_get_entry;
             sart->set_entry = sart2_set_entry;

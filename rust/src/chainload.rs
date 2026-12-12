@@ -5,6 +5,7 @@ use crate::c_size_t;
 use crate::gpt;
 use crate::println;
 use crate::storage;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use fatfs::{FileSystem, FsOptions, Read, Seek, SeekFrom};
@@ -31,7 +32,51 @@ impl From<gpt::Error<storage::Error>> for Error {
     }
 }
 
-fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
+extern "C" {
+    fn chainload_buttons() -> u32;
+    fn chainload_menu_clear();
+    fn chainload_menu_line(row: u32, text: *const u8, len: usize, selected: bool);
+    fn udelay(d: u32);
+}
+
+const BTN_UP: u32 = 1 << 0;
+const BTN_DOWN: u32 = 1 << 1;
+const BTN_SIDE: u32 = 1 << 2;
+
+fn wait_buttons(pressed: bool) -> u32 {
+    loop {
+        let b = unsafe { chainload_buttons() };
+        if (b != 0) == pressed {
+            return b;
+        }
+        unsafe { udelay(20000) };
+    }
+}
+
+fn menu(names: &[String]) -> usize {
+    let mut sel = 0;
+    unsafe { chainload_menu_clear() };
+    loop {
+        for (i, name) in names.iter().enumerate() {
+            unsafe { chainload_menu_line(i as u32, name.as_ptr(), name.len(), i == sel) };
+        }
+
+        wait_buttons(false);
+        let b = wait_buttons(true);
+        if b & BTN_SIDE != 0 {
+            unsafe { chainload_menu_clear() };
+            return sel;
+        }
+        if b & BTN_UP != 0 && sel > 0 {
+            sel -= 1;
+        }
+        if b & BTN_DOWN != 0 && sel + 1 < names.len() {
+            sel += 1;
+        }
+    }
+}
+
+fn load_image(spec: &str, show_menu: bool) -> Result<Vec<u8>, Error> {
     println!("Chainloading {}", spec);
 
     let mut args = spec.split(';');
@@ -58,6 +103,30 @@ fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
     let opts = FsOptions::new().update_accessed_date(false);
 
     let fs = FileSystem::new(storage, opts)?;
+
+    // "*" boots the newest .bin in the root, or the one picked in the menu.
+    // Ties, as when the phone's clock was never set, go to the later name.
+    let mut names = Vec::new();
+    if path == "*" {
+        let mut bins = Vec::new();
+        for e in fs.root_dir().iter() {
+            let e = e?;
+            let name = e.file_name();
+            if e.is_file() && name.to_ascii_lowercase().ends_with(".bin") {
+                let m = e.modified();
+                let t = (m.date.year, m.date.month, m.date.day, m.time.hour, m.time.min, m.time.sec);
+                bins.push((t, name));
+            }
+        }
+        bins.sort();
+        names = bins.into_iter().rev().map(|(_, name)| name).collect();
+    } else {
+        names.push(String::from(path));
+    }
+
+    let pick = if show_menu && !names.is_empty() { menu(&names) } else { 0 };
+    let path = names.get(pick).ok_or(Error::BadArgs)?;
+    println!("Booting {}", path);
     let mut file = fs.root_dir().open_file(path)?;
 
     let size = file.seek(SeekFrom::End(0))? as usize;
@@ -79,12 +148,13 @@ fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
 #[no_mangle]
 pub unsafe extern "C" fn rust_load_image(
     raw_spec: *const c_char,
+    show_menu: bool,
     image: *mut *mut c_void,
     size: *mut c_size_t,
 ) -> c_int {
     let spec = unsafe { CStr::from_ptr(raw_spec).to_str().unwrap() };
 
-    match load_image(spec) {
+    match load_image(spec, show_menu) {
         Ok(buf) => {
             unsafe {
                 *size = buf.len();

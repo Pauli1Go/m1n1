@@ -6,14 +6,49 @@
 #include "adt.h"
 #include "malloc.h"
 #include "memory.h"
+#include "fb.h"
 #include "nvme.h"
+#include "smc.h"
+#include "soc.h"
 #include "string.h"
 #include "types.h"
 #include "utils.h"
 #include "xnuboot.h"
 
 #ifdef CHAINLOADING
-int rust_load_image(const char *spec, void **image, size_t *size);
+int rust_load_image(const char *spec, bool menu, void **image, size_t *size);
+
+static smc_dev_t *chainload_smc;
+
+// For the boot menu: bit 0 volume up, bit 1 volume down, bit 2 side button
+u32 chainload_buttons(void)
+{
+    static const u32 keys[] = {0x62565550, 0x6256444e, 0x62484c44}; // bVUP bVDN bHLD
+    u32 ret = 0;
+
+    for (int i = 0; chainload_smc && i < 3; i++) {
+        u8 v = 0;
+        if (!smc_read(chainload_smc, keys[i], &v, 1) && v)
+            ret |= BIT(i);
+    }
+    return ret;
+}
+
+// Boot menu rows, 96 pixels each, drawn over a cleared screen
+#define MENU_SCALE 3
+#define MENU_ROW   (32 * MENU_SCALE)
+
+void chainload_menu_clear(void)
+{
+    fb_clear((rgb_t){0});
+    fb_text(MENU_ROW / 2, MENU_ROW, "germin8", 7, MENU_SCALE, false);
+    fb_text(MENU_ROW / 2, MENU_ROW * 2 + MENU_ROW / 2, "Volume moves, side boots", 24, 2, false);
+}
+
+void chainload_menu_line(u32 row, const char *text, size_t len, bool selected)
+{
+    fb_text(MENU_ROW / 2, MENU_ROW * (4 + row), text, len, MENU_SCALE, selected);
+}
 #endif
 
 extern u8 _chainload_stub_start[];
@@ -47,6 +82,10 @@ int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
         printf("chainload: Failed to find SEPFW\n");
         return -1;
     }
+    // A12 restore boots reserve 149MB here, more than the heap, and Linux
+    // does not use the SEP
+    if (chip_id == T8020)
+        sepfw[1] = 0;
 
     image_size += sepfw[1];
     image_size = ALIGN_UP(image_size, SZ_16K);
@@ -120,13 +159,21 @@ int chainload_load(const char *spec, char **vars, size_t var_cnt)
     size_t size;
     int ret;
 
-    if (!nvme_init()) {
-        printf("chainload: NVME init failed\n");
+    // main_storage_read() only works after main_storage_init()
+    if (!main_storage_init()) {
+        printf("chainload: storage init failed\n");
         return -1;
     }
 
-    ret = rust_load_image(spec, &image, &size);
-    nvme_shutdown();
+    // Holding volume down at boot opens the menu
+    chainload_smc = smc_init();
+    bool menu = chainload_buttons() & BIT(1);
+
+    ret = rust_load_image(spec, menu, &image, &size);
+    if (chainload_smc)
+        smc_shutdown(chainload_smc);
+    chainload_smc = NULL;
+    main_storage_shutdown();
     if (ret < 0)
         return ret;
 
