@@ -81,23 +81,37 @@ fn load_image(spec: &str, show_menu: bool) -> Result<Vec<u8>, Error> {
 
     let mut args = spec.split(';');
 
-    let uuid = Uuid::parse_str(args.next().ok_or(Error::BadArgs)?).or(Err(Error::BadArgs))?;
+    let first = args.next().ok_or(Error::BadArgs)?;
     let path = args.next().ok_or(Error::BadArgs)?;
 
-    let part = {
-        let storage = storage::MainStorage::new(0);
-        let mut pt = gpt::GPT::new(storage)?;
+    // "a12z:<lba>" names a FAT volume at a fixed 4K block of the main
+    // storage, for devices whose NVMe has no partition to spare: the volume
+    // lives in a preallocated file of another filesystem. Storage is read
+    // only here, so a stale block number can do no harm, but it must not boot
+    // whatever happens to be there: the volume label has to match.
+    let offset = if let Some(lba) = first.strip_prefix("a12z:") {
+        let lba: u64 = lba.parse().or(Err(Error::BadArgs))?;
+        let mut storage = storage::MainStorage::new(lba);
+        let mut bs = [0u8; 64];
+        storage.read_exact(&mut bs).or(Err(Error::Unknown))?;
+        if &bs[43..51] != b"A12ZBOOT" {
+            println!("Volume at block {} is not labelled A12ZBOOT", lba);
+            return Err(Error::PartitionNotFound);
+        }
+        lba
+    } else {
+        let uuid = Uuid::parse_str(first).or(Err(Error::BadArgs))?;
+        let part = {
+            let storage = storage::MainStorage::new(0);
+            let mut pt = gpt::GPT::new(storage)?;
 
-        //println!("Partitions:");
-        //pt.dump();
-
-        println!("Searching for partition UUID: {}", uuid);
-        pt.find_by_partuuid(uuid)?.ok_or(Error::PartitionNotFound)?
+            println!("Searching for partition UUID: {}", uuid);
+            pt.find_by_partuuid(uuid)?.ok_or(Error::PartitionNotFound)?
+        };
+        part.get_starting_lba()
     };
 
-    let offset = part.get_starting_lba();
-
-    println!("Partition offset: {}", offset);
+    println!("Volume offset: {}", offset);
 
     let storage = storage::MainStorage::new(offset);
     let opts = FsOptions::new().update_accessed_date(false);

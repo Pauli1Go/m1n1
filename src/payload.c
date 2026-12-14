@@ -9,11 +9,14 @@
 #include "chainload.h"
 #include "cpufreq.h"
 #include "display.h"
+#include "fb.h"
 #include "heapblock.h"
 #include "kboot.h"
 #include "mitigations.h"
 #include "smp.h"
+#include "soc.h"
 #include "utils.h"
+#include "wdt.h"
 
 #include "libfdt/libfdt.h"
 #include "minilzlib/minlzma.h"
@@ -310,7 +313,25 @@ int payload_run(void)
         p = load_one_payload(p, 0);
 
     if (chainload_spec) {
-        return chainload_load(chainload_spec, chosen, chosen_cnt);
+        /*
+         * A12Z: the next stage comes from the NVMe. If the storage hangs or
+         * nothing bootable is there, fall back to the installed OS instead
+         * of sitting here: the watchdog covers a hang, and a failed load
+         * shows its message for a while and then resets. The next stage's
+         * wdt_disable() stops the watchdog again.
+         */
+        if (chip_id == T8027)
+            wdt_arm(150);
+        int ret = chainload_load(chainload_spec, chosen, chosen_cnt);
+        if (ret < 0 && chip_id == T8027) {
+            fb_set_active(true);
+            printf("Chainload failed, rebooting in 15 s\n");
+            udelay(15000000);
+            wdt_reboot();
+            while (1)
+                ;
+        }
+        return ret;
     }
 
     if (kernel && fdt) {
