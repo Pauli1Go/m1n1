@@ -2317,7 +2317,9 @@ err:
 /*
  * Coprocessors whose firmware iBoot loads on request, like the GPU's. Their nodes stay disabled
  * unless iBoot preloaded the firmware, which shows as segment-ranges in the
- * ADT. The driver reads the firmware's buffers through those ranges.
+ * ADT. The driver reads the firmware's buffers through those ranges. On
+ * T8027 the node is also enabled without them when the DT has the boot
+ * register (reg "boot"): the Linux driver (agx) then loads the firmware.
  */
 static int dt_setup_asc_rtk(void)
 {
@@ -2329,11 +2331,19 @@ static int dt_setup_asc_rtk(void)
         const void *segs =
             adt_node < 0 ? NULL : adt_getprop(adt, adt_node, "segment-ranges", &len);
         int node = fdt_path_offset(dt, names[i][0]);
-        if (!segs || node < 0)
+        if (node < 0)
+            continue;
+        /*
+         * T8027: without a ticket iBoot loads nothing; the OS driver (agx) loads it,
+         * if the DT says so (reg "boot", which only DTs for such a kernel have)
+         */
+        if (!segs && (chip_id != T8027 || fdt_stringlist_search(dt, node, "reg-names", "boot") < 0))
             continue;
 
-        if (fdt_setprop(dt, node, "apple,segment-ranges", segs, len))
+        if (segs && fdt_setprop(dt, node, "apple,segment-ranges", segs, len))
             bail("FDT: couldn't set %s segment-ranges\n", names[i][0]);
+        if (!segs)
+            printf("FDT: %s firmware not preloaded, the OS loads it\n", names[i][0]);
         node = fdt_path_offset(dt, names[i][0]);
         fdt_setprop_string(dt, node, "status", "okay");
 
@@ -2359,8 +2369,18 @@ static int dt_setup_sio(void)
         char adt_path[16];
         snprintf(adt_path, sizeof(adt_path), "/arm-io/%s", sio_names[i]);
 
-        if (dt_reserve_asc_firmware(adt_path, NULL, sio_names[i], true, 0))
+        /*
+         * T8027: without a ticket iBoot does not load the firmware and adds no
+         * segment-ranges; Linux (apple-sio) loads it then, so set up the rest.
+         */
+        int adt_node = adt_path_offset(adt, adt_path);
+        if (chip_id == T8027 && adt_node >= 0 &&
+            !adt_getprop(adt, adt_node, "segment-ranges", NULL) &&
+            fdt_stringlist_search(dt, node, "reg-names", "window") >= 0) {
+            printf("FDT: %s firmware not preloaded, the OS loads it\n", sio_names[i]);
+        } else if (dt_reserve_asc_firmware(adt_path, NULL, sio_names[i], true, 0)) {
             continue;
+        }
         if (dt_set_sio_fwdata(adt_path, sio_names[i]))
             continue;
 
